@@ -136,20 +136,42 @@ function barStart(d,t,tf){                     // 時間t落在哪一根K → �
   while(lo<=hi){const mid=(lo+hi)>>1;if(d.ts[mid]<=t){ix=mid;lo=mid+1;}else hi=mid-1;}
   return ix<0?-1:d.ts[ix];
 }
+let DAILY=null;                                // v22.6: 官方日線歷史 {end:'YYYY-MM-DD',bars:[[日期,開,高,低,收,量],...]}
+function dkeyOf(ts){const d=new Date(ts*1000);return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());}
+function dlab(ts){return (R.on&&R.blind)?lbl(ts).split(' ')[0]:dkeyOf(ts).slice(2);}
+async function loadDaily(){
+  try{const r=await fetch('daily_hist.json?ts='+Math.floor(Date.now()/3600000));
+    if(r.ok){DAILY=await r.json();delete CACHE[1440];
+      if(PANELS.some(q=>q.tf===1440&&q.chart))PANELS.forEach(q=>{if(q.tf===1440)draw(q);});}}
+  catch(e){}
+}
+loadDaily();
 function getDaily(){
   if(CACHE[1440])return CACHE[1440];
   if(!M1.length)return null;
-  const labels=[],ohlc=[],vol=[],tsArr=[];let cur=null,prevHm=-1;
+  const labels=[],ohlc=[],vol=[],tsArr=[],dkey=[];let cur=null,prevHm=-1;
   for(const b of M1){
     if(!sessOf(b[0]))continue;
     const dt=new Date(b[0]*1000),hm=dt.getHours()*60+dt.getMinutes();
     if(!cur||(hm>=900&&prevHm<900)){cur={o:b[1],h:b[2],l:b[3],c:b[4],v:0,day:null,t0:b[0]};
-      labels.push('');ohlc.push(null);vol.push(0);tsArr.push(b[0]);}
+      labels.push('');ohlc.push(null);vol.push(0);tsArr.push(b[0]);dkey.push(null);}
     if(b[2]>cur.h)cur.h=b[2];if(b[3]<cur.l)cur.l=b[3];cur.c=b[4];cur.v+=b[5];
     if(hm>=525&&hm<825)cur.day=b[0];
     const k=labels.length-1;
-    labels[k]=cur.day!=null?lbl(cur.day).split(' ')[0]:(lbl(cur.t0).split(' ')[0]+'夜起');
+    labels[k]=cur.day!=null?dlab(cur.day):(dlab(cur.t0)+'夜起');
+    dkey[k]=cur.day!=null?dkeyOf(cur.day):null;
     ohlc[k]=[cur.o,cur.c,cur.l,cur.h];vol[k]=cur.v;prevHm=hm;
+  }
+  // v22.6: 接上期交所官方日線歷史(daily_hist.json); 官方檔涵蓋的日期一律用官方, 之後的才用1分K合成; 回放中不接(不看未來)
+  if(DAILY&&DAILY.bars&&DAILY.bars.length&&!R.on){
+    let cutI=0;while(cutI<labels.length&&dkey[cutI]!=null&&dkey[cutI]<=DAILY.end)cutI++;
+    labels.splice(0,cutI);ohlc.splice(0,cutI);vol.splice(0,cutI);tsArr.splice(0,cutI);
+    const L2=[],O2=[],V2=[],T2=[];let prev=null;
+    for(const b of DAILY.bars){
+      const t0=prev?new Date(prev+'T15:00:00+08:00').getTime()/1000:new Date(b[0]+'T15:00:00+08:00').getTime()/1000-86400;
+      L2.push(b[0].slice(2));O2.push([b[1],b[4],b[3],b[2]]);V2.push(b[5]);T2.push(t0);prev=b[0];
+    }
+    labels.unshift(...L2);ohlc.unshift(...O2);vol.unshift(...V2);tsArr.unshift(...T2);
   }
   const nul=labels.map(()=>null),base=getTF(5);
   CACHE[1440]={labels:labels,ohlc:ohlc,vol:vol,vwapD:nul,vwapN:nul,vwD:nul,vwN:nul,vwDN:nul,
@@ -596,9 +618,9 @@ function header(){
   el('px').className='px '+(s.chg_vs_vwap>=0?'up':'dn');
   el('sess').textContent=s.sess;
   const age=LIVE?(Date.now()/1000-new Date(LIVE.t.replace(' ','T')).getTime()/1000):9e9;
-  if(R.on){el('ts').textContent='🎬回放 '+repClock()+(R.d&&R.d.synth?'(台指)':'')+' · v22.5';el('ts').style.color='#8bc34a';}
+  if(R.on){el('ts').textContent='🎬回放 '+repClock()+(R.d&&R.d.synth?'(台指)':'')+' · v22.6';el('ts').style.color='#8bc34a';}
   else{el('ts').style.color='';
-  el('ts').textContent=(LIVE?LIVE.t:'')+(age>300?' ⚠資料延遲':'')+(TUN?' ⚡秒級':' · 雲端60秒')+' · v22.5';}
+  el('ts').textContent=(LIVE?LIVE.t:'')+(age>300?' ⚠資料延遲':'')+(TUN?' ⚡秒級':' · 雲端60秒')+' · v22.6';}
   el('vw').textContent=s.vwap_now!=null?s.vwap_now.toLocaleString():'--';
   el('dv').textContent=s.chg_vs_vwap==null?'--':((s.chg_vs_vwap>=0?'+':'')+s.chg_vs_vwap+'點');
   const f3=v=>v!=null?Math.round(v).toLocaleString():'--';
