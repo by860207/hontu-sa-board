@@ -129,7 +129,35 @@ function lbl(ts){const d=new Date(ts*1000);
     return (dd===0?'當日':('前'+(-dd)+'日'))+' '+pad(d.getHours())+':'+pad(d.getMinutes());}
   return pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes());}
 // v22.2(2026-10-05 董事長核): K棒時間標籤改券商慣例=「結束時間」(券商20:50那根=這裡原本標20:45那根); d.ts 內部仍是開始時間
+// v22.5(2026-12-12 董事長): 日線(tf=1440) = 券商「近全」切法, 前一晚15:00夜盤+當日日盤算一根; d.ts=該根第一筆1分K的時間
+function barStart(d,t,tf){                     // 時間t落在哪一根K → 回傳那根的d.ts值(日線找不到=-1)
+  if(tf!==1440)return Math.floor(t/(tf*60))*(tf*60);
+  let lo=0,hi=d.ts.length-1,ix=-1;
+  while(lo<=hi){const mid=(lo+hi)>>1;if(d.ts[mid]<=t){ix=mid;lo=mid+1;}else hi=mid-1;}
+  return ix<0?-1:d.ts[ix];
+}
+function getDaily(){
+  if(CACHE[1440])return CACHE[1440];
+  if(!M1.length)return null;
+  const labels=[],ohlc=[],vol=[],tsArr=[];let cur=null,prevHm=-1;
+  for(const b of M1){
+    if(!sessOf(b[0]))continue;
+    const dt=new Date(b[0]*1000),hm=dt.getHours()*60+dt.getMinutes();
+    if(!cur||(hm>=900&&prevHm<900)){cur={o:b[1],h:b[2],l:b[3],c:b[4],v:0,day:null,t0:b[0]};
+      labels.push('');ohlc.push(null);vol.push(0);tsArr.push(b[0]);}
+    if(b[2]>cur.h)cur.h=b[2];if(b[3]<cur.l)cur.l=b[3];cur.c=b[4];cur.v+=b[5];
+    if(hm>=525&&hm<825)cur.day=b[0];
+    const k=labels.length-1;
+    labels[k]=cur.day!=null?lbl(cur.day).split(' ')[0]:(lbl(cur.t0).split(' ')[0]+'夜起');
+    ohlc[k]=[cur.o,cur.c,cur.l,cur.h];vol[k]=cur.v;prevHm=hm;
+  }
+  const nul=labels.map(()=>null),base=getTF(5);
+  CACHE[1440]={labels:labels,ohlc:ohlc,vol:vol,vwapD:nul,vwapN:nul,vwD:nul,vwN:nul,vwDN:nul,
+    stats:base?base.stats:{},ts:tsArr};
+  return CACHE[1440];
+}
 function getTF(tf){
+  if(tf===1440)return getDaily();
   if(CACHE[tf])return CACHE[tf];
   if(!M1.length)return null;
   const bk=new Map();
@@ -198,7 +226,7 @@ function findBar(d,b){                           // 二分找最接近b(unix秒)
 function jumpTo(t,winOf){                        // 兩張圖同時跳到時間t, winOf(p)=顯示根數
   PANELS.forEach(p=>{
     const d=getTF(p.tf);if(!d||!d.ts.length)return;
-    const idx=findBar(d,Math.floor(t/(p.tf*60))*(p.tf*60));
+    const idx=findBar(d,barStart(d,t,p.tf));
     const win=winOf(p);
     p.win={size:win,right:false,endI:Math.min(d.ts.length-1,idx+(win>>1))};
     draw(p);
@@ -276,7 +304,7 @@ function sigJump(t){
 const root=document.getElementById('panels');
 PANELS.forEach((p,i)=>{
   const bar=document.createElement('div');bar.className='bar';
-  bar.innerHTML=[1,5,15].map(t=>'<button class="tfbtn'+(t===p.tf?' on':'')+'" data-tf="'+t+'">'+t+'分</button>').join('')
+  bar.innerHTML=[1,5,15,1440].map(t=>'<button class="tfbtn'+(t===p.tf?' on':'')+'" data-tf="'+t+'">'+(t===1440?'日線':t+'分')+'</button>').join('')
     +'<label>均線</label>'+p.ma.map((v,j)=>'<input type="number" min="0" max="500" value="'+v+'" data-ma="'+j+'" title="0=關閉" style="border-bottom:2px solid '+MACOLOR[j]+'">').join('')
     +'<label>量高</label><input type="range" min="6" max="26" value="'+p.volh+'" data-volh>';
   const div=document.createElement('div');div.className='chart';div.id='ch'+i;
@@ -505,13 +533,13 @@ function draw(p){
                backgroundColor:'#0d0d0d',fillerColor:'rgba(41,182,246,.18)',
                showDataShadow:false,textStyle:{color:C.ink2,fontSize:10},startValue:startI,endValue:endI}],
     series:[
-      {name:p.tf+'分K',type:'candlestick',data:d.ohlc,
+      {name:(p.tf===1440?'日K':p.tf+'分K'),type:'candlestick',data:d.ohlc,
        markPoint:{silent:false,animation:false,z:20,data:(function(){
          const pts=[];
          // 回放: 畫練習單; 平時: 實倉成交只在「成交」選日後才畫 (v22 董事長 0929)
          const FL=R.on?R.marks:(FSEL&&FILLS?FILLS.filter(x=>x.d===FSEL):null);
          if(FL)for(const f2 of FL){
-           const b2=Math.floor(f2.t/(p.tf*60))*(p.tf*60);
+           const b2=barStart(d,f2.t,p.tf);
            let lo=0,hi=d.ts.length-1,ix=-1;
            while(lo<=hi){const mid=(lo+hi)>>1;
              if(d.ts[mid]===b2){ix=mid;break;}
@@ -534,7 +562,7 @@ function draw(p){
                     fontSize:9,fontWeight:700,color:isB?'#29b6f6':'#f0b429'}});
          }
          if(SIG.mark){                            // MA200訊號回放: 被選中的訊號K插黃標
-           const b2=Math.floor(SIG.mark/(p.tf*60))*(p.tf*60);
+           const b2=barStart(d,SIG.mark,p.tf);
            let lo=0,hi=d.ts.length-1,ix=-1;
            while(lo<=hi){const mid=(lo+hi)>>1;
              if(d.ts[mid]===b2){ix=mid;break;}
@@ -560,16 +588,17 @@ function draw(p){
   p.chart.setOption(opt,{replaceMerge:['series','legend']});
 }
 function header(){
-  const d=getTF(PANELS[0].tf)||getTF(PANELS[1].tf);
+  const hp=PANELS.find(q=>q.tf!==1440);           // v22.5: 表頭的節別/均價線一律取分K, 不取日線
+  const d=getTF(hp?hp.tf:5);
   if(!d)return;
   const s=d.stats,el=(i)=>document.getElementById(i);
   el('px').textContent=s.price!=null?s.price.toLocaleString():'--';
   el('px').className='px '+(s.chg_vs_vwap>=0?'up':'dn');
   el('sess').textContent=s.sess;
   const age=LIVE?(Date.now()/1000-new Date(LIVE.t.replace(' ','T')).getTime()/1000):9e9;
-  if(R.on){el('ts').textContent='🎬回放 '+repClock()+(R.d&&R.d.synth?'(台指)':'')+' · v22.4';el('ts').style.color='#8bc34a';}
+  if(R.on){el('ts').textContent='🎬回放 '+repClock()+(R.d&&R.d.synth?'(台指)':'')+' · v22.5';el('ts').style.color='#8bc34a';}
   else{el('ts').style.color='';
-  el('ts').textContent=(LIVE?LIVE.t:'')+(age>300?' ⚠資料延遲':'')+(TUN?' ⚡秒級':' · 雲端60秒')+' · v22.4';}
+  el('ts').textContent=(LIVE?LIVE.t:'')+(age>300?' ⚠資料延遲':'')+(TUN?' ⚡秒級':' · 雲端60秒')+' · v22.5';}
   el('vw').textContent=s.vwap_now!=null?s.vwap_now.toLocaleString():'--';
   el('dv').textContent=s.chg_vs_vwap==null?'--':((s.chg_vs_vwap>=0?'+':'')+s.chg_vs_vwap+'點');
   const f3=v=>v!=null?Math.round(v).toLocaleString():'--';
