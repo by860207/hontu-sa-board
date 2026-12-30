@@ -618,9 +618,9 @@ function header(){
   el('px').className='px '+(s.chg_vs_vwap>=0?'up':'dn');
   el('sess').textContent=s.sess;
   const age=LIVE?(Date.now()/1000-new Date(LIVE.t.replace(' ','T')).getTime()/1000):9e9;
-  if(R.on){el('ts').textContent='🎬回放 '+repClock()+(R.d&&R.d.synth?'(台指)':'')+' · v22.6';el('ts').style.color='#8bc34a';}
+  if(R.on){el('ts').textContent='🎬回放 '+repClock()+(R.d&&R.d.synth?'(台指)':'')+' · v22.7';el('ts').style.color='#8bc34a';}
   else{el('ts').style.color='';
-  el('ts').textContent=(LIVE?LIVE.t:'')+(age>300?' ⚠資料延遲':'')+(TUN?' ⚡秒級':' · 雲端60秒')+' · v22.6';}
+  el('ts').textContent=(LIVE?LIVE.t:'')+(age>300?' ⚠資料延遲':'')+(TUN?' ⚡秒級':' · 雲端60秒')+' · v22.7';}
   el('vw').textContent=s.vwap_now!=null?s.vwap_now.toLocaleString():'--';
   el('dv').textContent=s.chg_vs_vwap==null?'--':((s.chg_vs_vwap>=0?'+':'')+s.chg_vs_vwap+'點');
   const f3=v=>v!=null?Math.round(v).toLocaleString():'--';
@@ -634,6 +634,10 @@ async function loadHist(){
 }
 function gotLive(j){
   if(R.on){R.liveHold=j;return;}       // 回放中: 即時資料先擱著, 結束回放再接回
+  // v22.7: 記下雲端檔帶來的結算座標(通道不通時的備援); 舊版推送檔沒有imp欄位 → 維持null
+  if(j){const first=!CLIVE;CLIVE=true;
+    if(j.imp&&j.imp.imp&&(!CIMP||String(j.imp.t)>=String(CIMP.t))){CIMP=j.imp;}
+    if(first||!IMPOK)setTimeout(impTick,0);}
   // 發現/更新隧道網址(家裡電腦廣播的秒級通道)
   if(j&&j.tun&&j.tun!==TUN){TUN=j.tun;tunFail=0;
     try{localStorage.setItem('txf_tun',TUN);}catch(_){}
@@ -657,7 +661,7 @@ async function loadLive(){
   catch(e){if(!TUN)document.getElementById('ts').textContent='連線失敗,重試中...';}
 }
 // ═ 秒級模式: 經Cloudflare隧道每2秒直取家裡的/m1(與live.json同格式) ═
-let TUN=null,tunFail=0,tunTimer=null;
+let TUN=null,tunFail=0,tunTimer=null,CLIVE=false;
 async function tunnelTick(){
   if(!TUN||R.on)return;
   try{
@@ -672,29 +676,48 @@ async function tunnelTick(){
 // ═ 結算座標儀表: 隱含結算K+C−P(選擇權市場定價的結算位, 30秒/次, 隧道模式限定) ═
 // 期貨在跌但這個數字不跌=基差假動作; 詳見 08_策略庫\結算日尾盤選擇權SOP_20260911.txt
 // v22.4: 開頁先用上次記住的通道網址直接要(不等雲端檔); 還沒拿到顯示「載入中」; 首次成功前每5秒重試(最多12次)
-let IMPOK=false,impTry=0,TUN0=null;try{TUN0=localStorage.getItem('txf_tun');}catch(_){}
+// v22.7(2026-12-30): 加雲端備援 —— 推送檔 live.json 也帶一份結算座標(CIMP); 通道拿不到時改顯示雲端那筆並標「雲端 N分前」,
+//   不再卡在「載入中」; 兩邊都沒有才顯示原因(報價停更/連線中斷)
+let IMPOK=false,impTry=0,TUN0=null,CIMP=null,impSeq=0;try{TUN0=localStorage.getItem('txf_tun');}catch(_){}
 function impRetry(){if(!IMPOK&&impTry<12){impTry++;setTimeout(impTick,5000);}}
+function impAge(j){                              // 這筆報價離現在幾秒(用報價時間算, 不用伺服器當時算的age)
+  const t=j&&j.t?new Date(String(j.t).replace(' ','T')).getTime():NaN;
+  return isNaN(t)?9e9:(Date.now()-t)/1000;
+}
+function impShow(j,src){
+  const el=document.getElementById('imp');
+  let tx='結算座標 '+Math.round(j.imp).toLocaleString()
+    +'｜'+(j.basis>=0?'逆':'正')+'價差'+Math.abs(Math.round(j.basis))+'點';
+  if(j.rate!=null){                        // 傳導率: 10分鐘腿Δ隱含/Δ期貨(期貨動≥15點才有)
+    const pc=Math.round(j.rate*100);
+    tx+='｜傳導'+pc+'%'+(pc>=70?'真':pc<30?'假':'灰');
+  }
+  if(src)tx+='｜'+src;
+  el.textContent=tx;
+  el.title='K+C−P中位數 '+j.n+'檔 序列'+j.exp+' @'+j.t
+    +(j.leg_t?('｜腿起點'+j.leg_t+' Δ期'+j.dfut+' Δ隱'+j.dimp):'');
+}
 async function impTick(){
   const el=document.getElementById('imp');
+  const seq=++impSeq;                            // 同時有兩次在跑時, 只讓最後一次寫畫面
   const u=TUN||TUN0;
-  if(!u){el.textContent=IMPOK?'':'結算座標 載入中…';return;}
-  if(!IMPOK)el.textContent='結算座標 載入中…';
-  try{
-    const r=await fetch(u+'/imp',{signal:AbortSignal.timeout(IMPOK?4000:8000)});
-    const j=await r.json();
-    IMPOK=true;
-    if(j&&j.imp&&j.age<180){
-      let tx='結算座標 '+Math.round(j.imp).toLocaleString()
-        +'｜'+(j.basis>=0?'逆':'正')+'價差'+Math.abs(Math.round(j.basis))+'點';
-      if(j.rate!=null){                        // 傳導率: 10分鐘腿Δ隱含/Δ期貨(期貨動≥15點才有)
-        const pc=Math.round(j.rate*100);
-        tx+='｜傳導'+pc+'%'+(pc>=70?'真':pc<30?'假':'灰');
-      }
-      el.textContent=tx;
-      el.title='K+C−P中位數 '+j.n+'檔 序列'+j.exp+' @'+j.t
-        +(j.leg_t?('｜腿起點'+j.leg_t+' Δ期'+j.dfut+' Δ隱'+j.dimp):'');
-    }else el.textContent=(j&&j.age>=180)?'結算座標 --（報價停更）':'';
-  }catch(e){if(IMPOK)el.textContent='';else impRetry();}
+  let j=null;
+  if(u){
+    try{
+      const r=await fetch(u+'/imp',{signal:AbortSignal.timeout(IMPOK?4000:6000)});
+      if(r.ok){j=await r.json();IMPOK=true;}
+    }catch(e){j=null;}
+  }
+  if(seq!==impSeq)return;
+  if(j&&j.imp&&j.age<180){impShow(j,'');return;}          // 1) 通道即時
+  if(CIMP&&CIMP.imp){                                      // 2) 雲端備援(5分鐘內的才用)
+    const a=impAge(CIMP);
+    if(a<300){impShow(CIMP,'雲端 '+Math.max(0,Math.round(a/60))+'分前');return;}
+  }
+  if((j&&j.age>=180)||(CIMP&&CIMP.imp)){el.textContent='結算座標 --（報價停更）';el.title='';return;}
+  if(IMPOK||CLIVE){el.textContent='結算座標 --（'+(CLIVE&&!IMPOK?'連線中斷或非交易時段':'連線中斷')+'）';el.title='';}
+  else el.textContent='結算座標 載入中…';
+  if(!IMPOK)impRetry();
 }
 // ═ MA200訊號鏈燈 (2026-09-15 董事長命題: 先做訊號看結果, 純顯示不建倉) ═
 // 鏈=乾淨條(距上次穿越分鐘)+觸線表態(觸線後5分鐘: 插穿35點→85%穿, 推回30點→78%彈)
