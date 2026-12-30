@@ -618,9 +618,9 @@ function header(){
   el('px').className='px '+(s.chg_vs_vwap>=0?'up':'dn');
   el('sess').textContent=s.sess;
   const age=LIVE?(Date.now()/1000-new Date(LIVE.t.replace(' ','T')).getTime()/1000):9e9;
-  if(R.on){el('ts').textContent='🎬回放 '+repClock()+(R.d&&R.d.synth?'(台指)':'')+' · v22.7';el('ts').style.color='#8bc34a';}
+  if(R.on){el('ts').textContent='🎬回放 '+repClock()+(R.d&&R.d.synth?'(台指)':'')+' · v22.8';el('ts').style.color='#8bc34a';}
   else{el('ts').style.color='';
-  el('ts').textContent=(LIVE?LIVE.t:'')+(age>300?' ⚠資料延遲':'')+(TUN?' ⚡秒級':' · 雲端60秒')+' · v22.7';}
+  el('ts').textContent=(LIVE?LIVE.t:'')+(age>300?' ⚠資料延遲':'')+((TUN&&Date.now()-tunLast<10000)?' ⚡秒級':' · 雲端60秒')+' · v22.8';}
   el('vw').textContent=s.vwap_now!=null?s.vwap_now.toLocaleString():'--';
   el('dv').textContent=s.chg_vs_vwap==null?'--':((s.chg_vs_vwap>=0?'+':'')+s.chg_vs_vwap+'點');
   const f3=v=>v!=null?Math.round(v).toLocaleString():'--';
@@ -643,7 +643,8 @@ function gotLive(j){
     try{localStorage.setItem('txf_tun',TUN);}catch(_){}
     if(!tunTimer)tunTimer=setInterval(tunnelTick,2000);
     tunnelTick();impTick();}
-  if(TUN){return;}                    // 秒級模式中: 雲端資料較舊, 只取tun不覆蓋
+  // v22.8: 通道「真的有在回資料」才略過雲端檔; 原本只要有通道網址就略過 → 雲端廣播的網址若已失效, 圖會整個停住(12/30)
+  if(TUN&&Date.now()-tunLast<10000){return;}
   LIVE=j;refreshAll();
 }
 async function loadLive(){
@@ -661,14 +662,14 @@ async function loadLive(){
   catch(e){if(!TUN)document.getElementById('ts').textContent='連線失敗,重試中...';}
 }
 // ═ 秒級模式: 經Cloudflare隧道每2秒直取家裡的/m1(與live.json同格式) ═
-let TUN=null,tunFail=0,tunTimer=null,CLIVE=false;
+let TUN=null,tunFail=0,tunTimer=null,CLIVE=false,tunLast=0;
 async function tunnelTick(){
   if(!TUN||R.on)return;
   try{
     const r=await fetch(TUN+'/m1',{signal:AbortSignal.timeout(4000)});
     if(!r.ok)throw 0;
     const j=await r.json();
-    if(j&&j.bars){LIVE=j;refreshAll();tunFail=0;}
+    if(j&&j.bars){LIVE=j;tunLast=Date.now();refreshAll();tunFail=0;}
   }catch(e){
     if(++tunFail>=5){TUN=null;}   // 隧道死了→退回雲端60秒; live.json帶回新網址會自動歸隊
   }
